@@ -12,9 +12,12 @@ import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.projectile.ProjectileUtil;
 import net.minecraft.network.PacketByteBuf;
+import net.minecraft.particle.ParticleTypes;
+import net.minecraft.sound.SoundEvents;
 import net.minecraft.util.hit.EntityHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.Box;
+import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 import org.lwjgl.glfw.GLFW;
 
@@ -23,6 +26,32 @@ public class TeleGrabClient implements ClientModInitializer {
     private static KeyBinding grabKey;
     private static int grabbedEntityId = -1;
     private static double grabDistance = 5.0;
+
+    public static boolean isGrabbing() {
+        return grabbedEntityId != -1;
+    }
+
+    public static void adjustDistance(double scrollDelta) {
+        if (grabbedEntityId == -1) return;
+        grabDistance = MathHelper.clamp(grabDistance + scrollDelta * 1.2, 2.0, 40.0);
+    }
+
+    public static void throwGrabbedEntity() {
+        MinecraftClient client = MinecraftClient.getInstance();
+        if (grabbedEntityId == -1 || client.player == null) return;
+
+        Vec3d lookVec = client.player.getRotationVec(1.0f).normalize();
+        Vec3d launchVel = lookVec.multiply(2.8).add(0.0, 0.35, 0.0);
+
+        PacketByteBuf buf = PacketByteBufs.create();
+        buf.writeInt(grabbedEntityId);
+        buf.writeDouble(launchVel.x);
+        buf.writeDouble(launchVel.y);
+        buf.writeDouble(launchVel.z);
+        ClientPlayNetworking.send(TeleGrabMod.THROW_PACKET_ID, buf);
+
+        grabbedEntityId = -1;
+    }
 
     @Override
     public void onInitializeClient() {
@@ -57,12 +86,35 @@ public class TeleGrabClient implements ClientModInitializer {
                     Vec3d lookVec = client.player.getRotationVec(1.0f);
                     Vec3d holdPos = eyePos.add(lookVec.multiply(grabDistance));
                     sendGrabPacket(grabbedEntityId, holdPos);
+                    spawnPhysgunBeam(client, target);
                 }
             } else if (grabbedEntityId != -1) {
                 sendReleasePacket();
                 grabbedEntityId = -1;
             }
         });
+    }
+
+    private static void spawnPhysgunBeam(MinecraftClient client, Entity target) {
+        if (client.player == null || client.world == null) return;
+
+        Vec3d eyePos = client.player.getCameraPosVec(1.0f);
+        Vec3d lookVec = client.player.getRotationVec(1.0f);
+        Vec3d rightVec = lookVec.crossProduct(new Vec3d(0.0, 1.0, 0.0));
+        if (rightVec.lengthSquared() > 0.0001) {
+            rightVec = rightVec.normalize();
+        }
+        Vec3d startPos = eyePos.add(lookVec.multiply(0.6)).add(rightVec.multiply(0.32)).add(0.0, -0.22, 0.0);
+        Vec3d endPos = target.getPos().add(0.0, target.getHeight() * 0.5, 0.0);
+
+        double dist = startPos.distanceTo(endPos);
+        int points = Math.min(45, Math.max(8, (int) (dist * 2.5)));
+
+        for (int i = points; i >= 1; i--) {
+            double t = (double) i / (double) points;
+            Vec3d p = startPos.lerp(endPos, t);
+            client.world.addParticle(ParticleTypes.ELECTRIC_SPARK, p.x, p.y, p.z, 0.0, 0.0, 0.0);
+        }
     }
 
     private static void tryGrabEntity(MinecraftClient client) {
@@ -90,7 +142,8 @@ public class TeleGrabClient implements ClientModInitializer {
 
         if (entityHit != null) {
             grabbedEntityId = entityHit.getEntity().getId();
-            grabDistance = Math.max(2.5, eyePos.distanceTo(entityHit.getPos()));
+            grabDistance = MathHelper.clamp(eyePos.distanceTo(entityHit.getPos()), 2.0, 40.0);
+            client.player.playSound(SoundEvents.BLOCK_BEACON_ACTIVATE, 0.5f, 1.8f);
         }
     }
 
